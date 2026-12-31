@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>City Ride</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101827;color:white;font:16px system-ui,sans-serif;touch-action:none;overscroll-behavior:none}canvas{display:block;width:100%;height:100%}
+#hud{position:absolute;top:max(10px,env(safe-area-inset-top));left:10px;background:#132235df;padding:9px 13px;border-radius:12px;pointer-events:none;min-width:110px}#speed{font-size:25px;font-weight:800}#cash{color:#8df0ae;font-size:14px}
+button{border:1px solid #8296b0;border-radius:12px;background:#20334be8;color:white;font:700 15px system-ui;cursor:pointer;touch-action:none;user-select:none}button:active,.on{background:#087f65!important}#menu{position:absolute;right:10px;top:max(10px,env(safe-area-inset-top));padding:11px 16px;background:#163d60}
+#goal{position:absolute;top:75px;left:50%;transform:translateX(-50%);background:#142337df;border-radius:10px;padding:7px 12px;font-size:13px;text-align:center;max-width:65%;pointer-events:none}
+#controls{position:absolute;inset:0;pointer-events:none}.cluster{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));display:flex;gap:7px;align-items:end;pointer-events:auto}.left{left:10px}.right{right:10px}.drive{width:clamp(46px,12vw,85px);height:clamp(48px,13vw,85px);font-size:20px}.small{position:absolute;bottom:calc(max(14px,env(safe-area-inset-bottom)) + clamp(55px,14vw,94px));padding:8px 12px;pointer-events:auto}#cruise{right:10px}#reset{left:10px}
+#toast{position:absolute;top:28%;left:50%;transform:translateX(-50%);background:#172638ed;border-radius:10px;padding:9px 14px;text-align:center;pointer-events:none;display:none}
+#overlay{position:absolute;inset:0;background:#07111cb5;display:none;align-items:center;justify-content:center;padding:12px;touch-action:pan-y}#panel{background:#162438;border:1px solid #506781;border-radius:18px;width:min(440px,100%);max-height:90%;overflow:auto;touch-action:pan-y;padding:16px}#panel button{touch-action:manipulation;padding:9px 12px}h2{margin:0 0 8px}h3{margin:12px 0 6px}.row{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #34475c;padding:9px 0}.sub{font-size:12px;color:#a9bed3}.tabs{display:flex;gap:8px;margin:12px 0}.tabs button{flex:1}#close{float:right}.active{background:#087f65}p{font-size:14px;color:#c4d5e6}
+</style><link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#162438"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="apple-touch-icon" href="./icon-192.png"></head><body>
+<canvas id="world"></canvas>
+<div id="hud"><div id="speed">0 km/h</div><div id="cash">$0</div><div id="ride" class="sub"></div></div>
+<button id="menu">📱 Phone</button><div id="goal">Free roam</div><div id="toast"></div>
+<div id="controls">
+<div class="cluster left"><button class="drive" data-key="left">◀</button><button class="drive" data-key="right">▶</button></div>
+<div class="cluster right"><button class="drive" data-key="brake">−</button><button class="drive" data-key="gas">+</button></div>
+<button class="small" id="cruise">Cruise OFF</button><button class="small" id="reset">Reset ride</button>
+</div>
+<div id="overlay"><div id="panel"><button id="close">Close</button><h2>City Phone</h2><div id="wallet" class="sub"></div>
+<div class="tabs"><button id="shopTab">Garage</button><button id="jobTab">Jobs</button></div><div id="content"></div>
+</div></div>
+<script>
+const canvas=document.getElementById('world'), ctx=canvas.getContext('2d');
+const $=id=>document.getElementById(id);
+let W=innerWidth,H=innerHeight,D=1,focal=500,horizon=220;
+function resize(){W=innerWidth;H=innerHeight;D=Math.min(devicePixelRatio||1,2);canvas.width=W*D;canvas.height=H*D;ctx.setTransform(D,0,0,D,0,0);focal=Math.min(W*.8,H*1.15);horizon=H*.38}
+addEventListener('resize',resize);resize();
+const vehicles=[
+{name:'City Bike',max:28,acc:11,price:0,color:'#e33c3c',type:'bike'},
+{name:'Sport Bike',max:48,acc:17,price:1500,color:'#278bff',type:'bike'},
+{name:'Scooter',max:22,acc:9,price:700,color:'#ffbd38',type:'bike'},
+{name:'Street Car',max:39,acc:12,price:2500,color:'#16b888',type:'car'},
+{name:'Sports Car',max:57,acc:19,price:6000,color:'#ae64ed',type:'car'},
+{name:'Pickup',max:31,acc:9,price:3200,color:'#e6a45e',type:'truck'}];
+const jobs=[
+{name:'Parcel delivery',x:0,z:150,pay:600},
+{name:'Station courier',x:200,z:100,pay:1100},
+{name:'City tour',x:300,z:300,pay:1900},
+{name:'Market delivery',x:-100,z:200,pay:1400}];
+let save={money:500,owned:[0],selected:0,active:null};
+try{let s=JSON.parse(localStorage.getItem('cityRideSave'));if(s&&Array.isArray(s.owned)&&s.owned.includes(s.selected)&&vehicles[s.selected]&&Number.isFinite(s.money)){save=s;if(!jobs[s.active])save.active=null}}catch(e){}
+function store(){try{localStorage.setItem('cityRideSave',JSON.stringify(save))}catch(e){}}
+let x=0,z=0,angle=0,v=0,cruise=false,menu=false,tab='shop',keys=new Set(),pointers=new Map(),toastUntil=0;
+function toast(t){$('toast').textContent=t;$('toast').style.display='block';toastUntil=performance.now()+2500}
+function stopInputs(){keys.clear();pointers.clear();document.querySelectorAll('.on').forEach(b=>b.classList.remove('on'))}
+function setCruise(on){cruise=on;$('cruise').textContent='Cruise '+(on?'ON':'OFF');$('cruise').classList.toggle('on',on)}
+function openMenu(t){menu=true;tab=t;v=0;setCruise(false);stopInputs();$('overlay').style.display='flex';drawMenu()}
+function closeMenu(){menu=false;$('overlay').style.display='none';stopInputs()}
+$('menu').onclick=()=>openMenu('shop');$('close').onclick=closeMenu;
+$('shopTab').onclick=()=>{tab='shop';drawMenu()};$('jobTab').onclick=()=>{tab='jobs';drawMenu()};
+function drawMenu(){
+$('wallet').textContent='Wallet: $'+save.money;
+$('shopTab').classList.toggle('active',tab==='shop');$('jobTab').classList.toggle('active',tab==='jobs');
+let c=$('content');c.replaceChildren();
+let desc=document.createElement('p');desc.textContent=tab==='shop'?'Buy vehicles with mission rewards. Select an owned vehicle to drive.':'Accept a job, follow the arrow, and reach the yellow marker. Jobs can be repeated.';c.append(desc);
+function row(title,detail,label,action){let r=document.createElement('div');r.className='row';let text=document.createElement('div'),a=document.createElement('strong'),b=document.createElement('div'),btn=document.createElement('button');a.textContent=title;b.className='sub';b.textContent=detail;btn.textContent=label;btn.onclick=action;text.append(a,b);r.append(text,btn);c.append(r)}
+if(tab==='shop')vehicles.forEach((car,i)=>{
+let owned=save.owned.includes(i);
+row(car.name,Math.round(car.max*3.6)+' km/h max',save.selected===i?'Selected':owned?'Drive':'$'+car.price,()=>{
+if(!owned){if(save.money<car.price){toast('Not enough money');return}save.money-=car.price;save.owned.push(i)}
+save.selected=i;store();drawMenu();closeMenu();toast(car.name+' ready')});
+});
+else jobs.forEach((j,i)=>row(j.name,'Reward $'+j.pay,save.active===i?'Active':'Accept',()=>{save.active=i;store();closeMenu();toast('Job accepted')}));
+if(tab==='jobs'&&save.active!==null){let b=document.createElement('button');b.textContent='Cancel current job';b.onclick=()=>{save.active=null;store();drawMenu()};c.append(b)}
+}
+$('cruise').onclick=()=>{if(!menu)setCruise(!cruise)};
+$('reset').onclick=()=>{x=0;z=0;angle=0;v=0;setCruise(false);stopInputs();toast('Returned to start')};
+document.querySelectorAll('[data-key]').forEach(b=>{
+b.addEventListener('pointerdown',e=>{e.preventDefault();if(menu)return;b.setPointerCapture(e.pointerId);pointers.set(e.pointerId,b.dataset.key);b.classList.add('on');if(b.dataset.key==='brake')setCruise(false)});
+function release(e){pointers.delete(e.pointerId);if(![...pointers.values()].includes(b.dataset.key))b.classList.remove('on')}
+b.addEventListener('pointerup',release);b.addEventListener('pointercancel',release);b.addEventListener('lostpointercapture',release);
+});
+const mapping={w:'gas',arrowup:'gas',s:'brake',arrowdown:'brake',a:'left',arrowleft:'left',d:'right',arrowright:'right'};
+addEventListener('keydown',e=>{let k=e.key.toLowerCase();if(mapping[k]||k===' '||k==='p')e.preventDefault();if(e.repeat){if(mapping[k])keys.add(mapping[k]);return}if(k==='p'){menu?closeMenu():openMenu('shop');return}if(k==='escape'&&menu){closeMenu();return}if(mapping[k]&&!menu)keys.add(mapping[k])});
+addEventListener('keyup',e=>{let k=mapping[e.key.toLowerCase()];if(k)keys.delete(k)});
+addEventListener('blur',()=>{stopInputs();setCruise(false)});
+const cell=100,blocks=new Map();
+function hash(a,b){return ((a*73856093)^(b*19349663))>>>0}
+function block(a,b){
+let key=a+','+b;if(blocks.has(key))return blocks.get(key);
+let seed=hash(a,b)||12345;function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+let out=[],colors=['#b6b5aa','#a0b5c8','#c5a68d','#899eae','#c1b4a8'];
+for(let dx of [30,70])for(let dz of [30,70]){
+let bx=a*cell+dx,bz=b*cell+dz;
+if(rand()<.74)out.push({kind:'building',x:bx,z:bz,w:17+rand()*7,h:15+rand()*37,color:colors[Math.floor(rand()*colors.length)]});
+else out.push({kind:'tree',x:bx,z:bz});
+}
+// Pedestrians stay on the sidewalk.
+for(let i=0;i<3;i++)out.push({kind:'person',x:a*cell+12+rand()*3,z:b*cell+18+rand()*64,phase:rand()*6});
+blocks.set(key,out);return out
+}
+let cx=0,cz=0,sn=0,cs=1;
+function cam(wx,wy,wz){let dx=wx-cx,dz=wz-cz;return [dx*cs-dz*sn,wy-5,dx*sn+dz*cs]}
+function proj(p){return [W/2+focal*p[0]/p[2],horizon-focal*p[1]/p[2]]}
+function poly(vertices,color){
+let pts=vertices.map(v=>cam(...v)),out=[],prev=pts[pts.length-1];
+for(let p of pts){let a=prev[2]>=1,b=p[2]>=1;if(a!==b){let t=(1-prev[2])/(p[2]-prev[2]);out.push(prev.map((n,i)=>n+t*(p[i]-n)))}if(b)out.push(p);prev=p}
+if(out.length<3)return;ctx.beginPath();out.forEach((p,i)=>{let [u,v]=proj(p);i?ctx.lineTo(u,v):ctx.moveTo(u,v)});ctx.closePath();ctx.fillStyle=color;ctx.fill()
+}
+function ground(a,b,c,d,y,color){poly([[a,y,b],[c,y,b],[c,y,d],[a,y,d]],color)}
+function shade(hex,f){let n=parseInt(hex.slice(1),16);return 'rgb('+[n>>16,(n>>8)&255,n&255].map(v=>Math.min(255,Math.round(v*f))).join(',')+')'}
+function building(o){
+let a=o.x-o.w/2,b=o.x+o.w/2,c=o.z-o.w/2,d=o.z+o.w/2,h=o.h;
+let zz=cz<o.z?c:d,xx=cx<o.x?a:b;
+poly([[a,0,zz],[b,0,zz],[b,h,zz],[a,h,zz]],o.color);
+poly([[xx,0,c],[xx,0,d],[xx,h,d],[xx,h,c]],shade(o.color,.75));
+poly([[a,h,c],[b,h,c],[b,h,d],[a,h,d]],shade(o.color,1.12));
+if(cam(o.x,0,o.z)[2]>145)return;
+for(let y=4;y<h-2;y+=6)for(let i=0;i<3;i++){
+let u=a+o.w*(.1+i*.29),t=u+o.w*.16;
+poly([[u,y,zz],[t,y,zz],[t,y+2,zz],[u,y+2,zz]],'#709fbb');
+u=c+o.w*(.1+i*.29);t=u+o.w*.16;
+poly([[xx,y,u],[xx,y,t],[xx,y+2,t],[xx,y+2,u]],'#527d99')
+}
+}
+function ellipse(x,y,rx,ry,col){ctx.fillStyle=col;ctx.beginPath();ctx.ellipse(x,y,Math.max(.1,rx),Math.max(.1,ry),0,0,Math.PI*2);ctx.fill()}
+function sprite(o){let px=o.x,pz=o.z;
+if(o.kind==='person'){pz+=Math.sin(performance.now()/2500+o.phase)*2}
+let p=cam(px,0,pz);if(p[2]<2)return;let [u,vv]=proj(p),s=focal/p[2];if(u<-80||u>W+80)return;
+if(o.kind==='tree'){
+ctx.fillStyle='#805332';ctx.fillRect(u-s*.35,vv-s*4,s*.7,s*4);
+ellipse(u,vv-s*7,s*3,s*3.7,'#28713d');ellipse(u-s*.8,vv-s*8,s*1.8,s*2,'#44964a')
+}else{
+ellipse(u,vv-s*.13,s*.6,s*.18,'#435343');
+ctx.fillStyle='#26384d';ctx.fillRect(u-s*.37,vv-s*1.05,s*.3,s*1.05);ctx.fillRect(u+s*.07,vv-s*1.05,s*.3,s*1.05);
+ctx.fillStyle=['#e26a42','#428ada','#9b61c7'][Math.floor(o.phase)%3];ctx.fillRect(u-s*.48,vv-s*1.9,s*.96,s*.92);
+ellipse(u,vv-s*2.2,s*.34,s*.39,'#b98058')
+}}
+function render(){
+ctx.fillStyle='#9ed5ff';ctx.fillRect(0,0,W,H);ellipse(W*.82,H*.12,H*.045,H*.045,'#fff2bb');
+ctx.fillStyle='#edf7ff';for(let i=0;i<4;i++){ellipse(W*(.1+i*.24),H*(.12+(i%2)*.06),W*.055,H*.016,'#edf7ff')}
+ctx.fillStyle='#779e5b';ctx.fillRect(0,horizon,W,H-horizon);
+sn=Math.sin(angle);cs=Math.cos(angle);cx=x-sn*12;cz=z-cs*12;
+let ix=Math.floor(x/cell),iz=Math.floor(z/cell),near=[];
+for(let a=ix-3;a<=ix+3;a++)for(let b=iz-3;b<=iz+3;b++){
+let depth=cam(a*cell+50,0,b*cell+50)[2];if(depth>-110&&depth<270)near.push({a,b,depth})}
+near.sort((a,b)=>b.depth-a.depth);
+for(let {a,b} of near){let X=a*cell,Z=b*cell;ground(X+10,Z+10,X+90,Z+90,0,'#a1a4a3');ground(X+13,Z+13,X+87,Z+87,.02,'#779e5b')}
+for(let {a,b} of near){let X=a*cell,Z=b*cell;ground(X-10,Z-10,X+10,Z+90,.05,'#404650');ground(X-10,Z-10,X+90,Z+10,.06,'#404650');
+for(let q=18;q<88;q+=16){ground(X-.16,Z+q,X+.16,Z+q+6,.08,'#ead778');ground(X+q,Z-.16,X+q+6,Z+.16,.08,'#ead778')}}
+let objs=[];for(let {a,b} of near)for(let o of block(a,b)){let depth=cam(o.x,0,o.z)[2];if(depth>0&&depth<280)objs.push({o,depth})}
+objs.sort((a,b)=>b.depth-a.depth);for(let {o} of objs)o.kind==='building'?building(o):sprite(o);
+if(save.active!==null){let j=jobs[save.active],p=cam(j.x,0,j.z);if(p[2]>2){let [u,vv]=proj(p),s=focal/p[2];ellipse(u,vv-3*s,1.4*s,2*s,'#ffd844')}}
+drawRide()
+}
+function drawRide(){
+let car=vehicles[save.selected],u=W/2,base=H*.88,s=Math.min(W/340,H/310);
+ctx.save();ctx.translate(u,base);ctx.scale(s,s);
+ellipse(0,2,35,8,'#252c32');
+if(car.type==='bike'){
+ellipse(0,-11,9,17,'#181b22');ctx.fillStyle=car.color;ctx.beginPath();ctx.moveTo(-21,-42);ctx.lineTo(-12,-63);ctx.lineTo(12,-63);ctx.lineTo(21,-42);ctx.lineTo(9,-16);ctx.lineTo(-9,-16);ctx.closePath();ctx.fill();
+ctx.fillStyle='#ff403c';ctx.fillRect(-10,-31,20,6);
+ctx.strokeStyle='#292e38';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(-31,-69);ctx.lineTo(31,-69);ctx.stroke();
+ctx.fillStyle='#29486b';ctx.fillRect(-18,-81,36,34);ellipse(0,-90,13,15,'#e5e9ef');
+}else{
+ctx.fillStyle='#20242b';ctx.fillRect(-32,-19,10,22);ctx.fillRect(22,-19,10,22);
+ctx.fillStyle=car.color;ctx.beginPath();ctx.moveTo(-33,-12);ctx.lineTo(-30,-38);ctx.lineTo(-19,-52);ctx.lineTo(19,-52);ctx.lineTo(30,-38);ctx.lineTo(33,-12);ctx.closePath();ctx.fill();
+ctx.fillStyle='#304959';ctx.fillRect(-18,-48,36,13);ctx.fillStyle='#ff3b3b';ctx.fillRect(-27,-26,13,6);ctx.fillRect(14,-26,13,6);ctx.fillStyle='#e5e8eb';ctx.fillRect(-8,-19,16,5);
+}ctx.restore()
+}
+function collision(nx,nz){
+let a=Math.floor(nx/cell),b=Math.floor(nz/cell);
+for(let o of block(a,b)){if(o.kind==='building'&&Math.abs(nx-o.x)<o.w/2+1&&Math.abs(nz-o.z)<o.w/2+1)return true;
+if(o.kind==='tree'&&Math.hypot(nx-o.x,nz-o.z)<2)return true}return false
+}
+let last=performance.now(),hudTick=0;
+function frame(now){
+let dt=Math.min(.05,(now-last)/1000);last=now;
+if(!menu){
+let p=new Set([...keys,...pointers.values()]),car=vehicles[save.selected];
+if(p.has('brake')){setCruise(false);v=Math.max(0,v-32*dt)}
+else if(p.has('gas')||cruise)v=Math.min(car.max,v+car.acc*dt);
+else v=Math.max(0,v-5*dt);
+let turn=Number(p.has('right'))-Number(p.has('left'));
+angle+=turn*Math.min(v/10,1.5)*dt;
+let nx=x+Math.sin(angle)*v*dt,nz=z+Math.cos(angle)*v*dt;
+if(collision(nx,nz)){v=0;setCruise(false)}else{x=nx;z=nz}
+if(save.active!==null){let j=jobs[save.active];if(Math.hypot(j.x-x,j.z-z)<12){save.money+=j.pay;save.active=null;store();toast('Job complete! +$'+j.pay)}}
+}
+render();
+if(now-hudTick>100){hudTick=now;$('speed').textContent=Math.round(v*3.6)+' km/h';$('cash').textContent='$'+save.money;$('ride').textContent=vehicles[save.selected].name;
+if(save.active!==null){let j=jobs[save.active],bearing=Math.atan2(j.x-x,j.z-z)-angle,dirs=['↑','↗','→','↘','↓','↙','←','↖'],idx=(Math.round(bearing/(Math.PI/4))%8+8)%8;$('goal').textContent=dirs[idx]+' '+j.name+' · '+Math.round(Math.hypot(j.x-x,j.z-z))+' m'}else $('goal').textContent='Free roam · Open Phone for jobs';
+if(now>toastUntil)$('toast').style.display='none'}
+requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+</script><script>
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', function() {
+    navigator.serviceWorker.register('./sw.js').then(function() {
+      return navigator.serviceWorker.ready;
+    }).then(function() {
+      var note = document.createElement('div');
+      note.textContent = 'Offline ready';
+      note.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#087f65;color:white;padding:8px 14px;border-radius:12px;z-index:10;pointer-events:none;font:14px system-ui';
+      document.body.appendChild(note);
+      setTimeout(function(){note.remove()}, 3500);
+    }).catch(function(){});
+  });
+}
+</script></body></html>
